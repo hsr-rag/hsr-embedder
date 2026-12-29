@@ -56,6 +56,10 @@ def test_notebook_preflight(notebook, device, failed, capsys, monkeypatch):
     assert commands == (["check"] if failed else ["check", "sync"])
     assert "dummy-value" not in capsys.readouterr().out
     for call in start.call_args_list:
+        assert call.args[0][1:3] == ["-I", "-S"]
+        assert call.args[0][4].endswith("scripts/python_runner.py") or call.args[0][4].endswith(
+            "scripts\\python_runner.py"
+        )
         assert call.kwargs["env"]["EMBED_DEVICE"] == device
         assert call.kwargs["env"]["QUADRANT_HF_TOKEN"] == "dummy-value"
         assert call.kwargs["env"]["USE_TF"] == "0"

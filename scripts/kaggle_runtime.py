@@ -14,9 +14,9 @@ from pathlib import Path
 from packaging.version import Version
 
 
-def binary_distribution(name: str) -> bool:
+def shared_distribution(name: str) -> bool:
     name = re.sub(r"[-_.]+", "-", name).lower()
-    return name in {"torch", "triton", "pytorch-triton"} or name.startswith(("nvidia-", "cuda-"))
+    return name in {"pip", "torch", "triton", "pytorch-triton"} or name.startswith(("nvidia-", "cuda-"))
 
 
 def link_directory(source: Path, target: Path):
@@ -41,9 +41,11 @@ def build(root: Path, requirements: Path) -> Path:
         raise RuntimeError("Select a PyTorch runtime from version 2.6 through the 2.x series.")
     venv.EnvBuilder(with_pip=False, system_site_packages=False).create(root)
     python = root / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
+    runner = Path(__file__).with_name("python_runner.py").resolve()
+    command = [str(python), "-I", "-S", str(runner)]
     site = Path(
         subprocess.check_output(
-            [str(python), "-I", "-c", "import sysconfig; print(sysconfig.get_path('purelib'))"],
+            [*command, "--site-path"],
             text=True,
         ).strip()
     )
@@ -52,7 +54,7 @@ def build(root: Path, requirements: Path) -> Path:
     for dist in metadata.distributions():
         name = dist.metadata["Name"]
         key = re.sub(r"[-_.]+", "-", name).lower()
-        if not binary_distribution(name) or key in seen:
+        if not shared_distribution(name) or key in seen:
             continue
         seen.add(key)
         constraints.append(f"{name}=={dist.version}")
@@ -71,7 +73,7 @@ def build(root: Path, requirements: Path) -> Path:
     constraint_file = root / "runtime-constraints.txt"
     constraint_file.write_text("\n".join(sorted(set(constraints))) + "\n", encoding="utf8")
     # Exact constraints keep pip from replacing the shared binary packages.
-    pip = [sys.executable, "-m", "pip", "--python", str(python)]
+    pip = [*command, "-m", "pip"]
     env = os.environ.copy()
     env.pop("PYTHONPATH", None)
     env.pop("PYTHONHOME", None)
