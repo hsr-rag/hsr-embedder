@@ -1,0 +1,58 @@
+# HSR Embedder
+
+Publish a complete HSR wiki release to the Quadrant gateway. Readers query the stable `hsr` alias. The publisher updates the inactive collection and switches the alias atomically after verification.
+
+## Run on Kaggle
+
+1. Download [main.ipynb](https://raw.githubusercontent.com/hsr-rag/hsr-embedder/main/main.ipynb) and import it into a private Kaggle notebook. Enable Internet and a GPU accelerator.
+2. Attach these six labels in Add-ons → Secrets. Keep credentials out of cells, outputs and Git.
+
+| Label | Source |
+| --- | --- |
+| DB_URL | Scraper PostgreSQL URI with scraper read and inventory write access |
+| AWS_ENDPOINT | Scraper's S3-compatible Hugging Face endpoint |
+| AWS_ACCESS_KEY_ID | Bucket reader access key ID |
+| AWS_SECRET_ACCESS_KEY | Bucket reader secret |
+| QUADRANT_URL | Quadrant gateway base URL over HTTPS |
+| QUADRANT_KEY | Project key with write permission |
+
+3. For a private Space, attach `QUADRANT_HF_TOKEN` and set `PRIVATE_SPACE = True`. See [.env.example](.env.example) for all tuning options.
+4. Choose `ACTION = "plan"` for a read-only preview or keep `"sync"` to publish. Set `DEVICE = "cpu"` for CPU fallback. GPU mode checks CUDA explicitly. Run all cells.
+5. Check the final JSON. On `paused`, run again after the indicated delay. On `published`, use `status` to see the serving collection. Use `verify` for a full inventory audit.
+
+Each run fetches the pinned Git commit, reuses Kaggle's PyTorch in a temporary environment and checks connections before starting. The foreground process exits when finished. Kaggle controls the session lifetime. The default ten-hour budget is checked at safe boundaries, so leave time for downloads, retries and in-flight work. A first build can span sessions.
+
+## Local setup
+
+Use Python 3.11+ and a compatible PyTorch 2.6+ build for the selected device. From this repository, in an activated virtual environment, run `python -m pip install -r requirements.txt`. Copy the example to an untracked `.env` and fill in the six settings. Alternatively, keep just Quadrant settings locally and pass the scraper environment before each command, for example `python -m hsr_embedder --source-env ../hsr_scraper/.env plan`. Process environment overrides local settings.
+
+For a new installation run `python -m hsr_embedder db upgrade` once against the scraper database with schema creation privileges. This installs the separate `hsr_embedding` schema. Keep the Quadrant catalog connection separate.
+
+```sh
+python -m hsr_embedder check
+python -m hsr_embedder plan
+python -m hsr_embedder sync
+python -m hsr_embedder status
+python -m hsr_embedder verify
+```
+
+## Publication and recovery
+
+- The official synchronous Qdrant client handles standard operations. Quadrant-specific checkpoints, conditional writes, copies and alias swaps require the gateway extensions from revision `94084b7`. Reserve both physical collection names for this publisher.
+- A renewable PostgreSQL lease serializes writers. The inventory tracks the pinned publication, collection version, per-page state, UUIDs and text and payload hashes. An unchanged release skips encoding after checking the serving collection. Missing publications return `waiting_for_publication`.
+- The first build creates `hsr_blue`. The next builds `hsr_green`, reusing existing points where possible. No alias exists until first publication. A drop of over 20% in pages or points stops sync. Inspect the source before using `sync --allow-large-drop`.
+- Rerun sync after interruptions. It reconciles unfinished writes and pending alias switches. A resumed build completes its pinned release. Run again to pick up a newer one. Investigate unexpected versions or counts before proceeding. A fresh `INDEX_ALIAS` allows a separate rebuild if recovery is impossible.
+- To roll back, inspect `status` and run e.g. `python -m hsr_embedder rollback hsr_blue` while blue is still verified and retained. The default reuse delay is 300 seconds. Once staging starts on that slot, the old release is no longer available for immediate rollback. Pause subsequent syncs while investigating a bad release.
+- Atomic switching keeps reads available during updates. Single-host outages and restores can still interrupt service. Hourly snapshots may lag the inventory. Back up PostgreSQL too and verify versions after restore.
+
+## Model and capacity
+
+BGE-M3 produces normalized 1,024-dimensional dense vectors and learned sparse weights. FP32 inference and storage preserve numerical precision. Retrieval quality versus FP16 has not been benchmarked on this corpus. Use the same model revision at query time. The existing dense query service needs a sparse encoder for hybrid search.
+
+At 505,162 points, two dense FP32 copies alone occupy about 3.85 GiB. Budget additional capacity for sparse data, payloads, indexes, snapshots and temporary files. Check host storage and memory before the first full sync.
+
+Threaded bucket reads and a writer overlap inference. Reduce `HF_WORKERS` and `HF_REQUESTS_PER_SECOND` for throttling, `POINT_BATCH_SIZE` for large uploads, or `EMBED_TOKEN_BUDGET` and `EMBED_BATCH_SIZE` for GPU memory pressure. Transient failures use bounded retries with jitter.
+
+## Tests
+
+Install pytest and run `python -m pytest -q`. Integration tests require the sibling Quadrant test harness and its disposable local services. Set `QDB_SOURCE` to its absolute path and `QDB_REQUIRE_INTEGRATION=1` to require those tests.
