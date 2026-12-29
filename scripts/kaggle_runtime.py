@@ -20,6 +20,7 @@ def shared_distribution(name: str) -> bool:
 
 
 def link_directory(source: Path, target: Path):
+    target.parent.mkdir(parents=True, exist_ok=True)
     if target.exists():
         if target.resolve() != source.resolve():
             raise RuntimeError(f"Conflicting runtime directory {target.name}.")
@@ -49,6 +50,10 @@ def build(root: Path, requirements: Path) -> Path:
             text=True,
         ).strip()
     )
+    if not site.resolve().is_relative_to(root.resolve()):
+        raise RuntimeError("Python selected a package directory outside the new environment.")
+    site.mkdir(parents=True, exist_ok=True)
+    print(f"Runtime Python {sys.version.split()[0]}, packages at {site}", flush=True)
     constraints = []
     seen = set()
     for dist in metadata.distributions():

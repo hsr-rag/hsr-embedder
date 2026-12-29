@@ -5,7 +5,6 @@ from __future__ import annotations
 import runpy
 import site
 import sys
-import sysconfig
 from pathlib import Path
 
 
@@ -20,14 +19,26 @@ def initialize():
     site.execusercustomize = lambda: None
     site.ENABLE_USER_SITE = False
     site.main()
+    # Debian's default install scheme is captured when sysconfig is imported.
+    # Import it after site has initialized sys.prefix for the venv, and select
+    # the current scheme explicitly instead of using an import-time default.
+    import sysconfig
+
+    packages = Path(sysconfig.get_path("purelib", scheme=sysconfig.get_preferred_scheme("prefix")))
+    if not packages.resolve().is_relative_to(Path(sys.prefix).resolve()):
+        raise RuntimeError("The package directory must be inside the job's environment.")
+    packages.mkdir(parents=True, exist_ok=True)
+    if not any(Path(p).resolve() == packages.resolve() for p in sys.path if p):
+        site.addsitedir(str(packages))
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+    return packages
 
 
 def main():
-    initialize()
+    packages = initialize()
     args = sys.argv[1:]
     if args == ["--site-path"]:
-        print(sysconfig.get_path("purelib"))
+        print(packages)
     elif len(args) >= 2 and args[0] == "-m":
         sys.argv = args[1:]
         runpy.run_module(args[1], run_name="__main__", alter_sys=True)
