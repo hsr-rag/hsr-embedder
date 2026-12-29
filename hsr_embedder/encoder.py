@@ -6,6 +6,7 @@ import gc
 import hashlib
 import logging
 import math
+import os
 from collections.abc import Iterator
 from pathlib import Path
 
@@ -103,6 +104,32 @@ def check_device(device: str):
             raise Failure("GPU requested. Enable a Kaggle GPU or choose EMBED_DEVICE=cpu.")
 
 
+def runtime_info(device: str) -> dict:
+    """Report PyTorch's device after executing an operation on that device."""
+    import torch
+
+    check_device(device)
+    target = "cuda" if device == "gpu" else "cpu"
+    try:
+        probe = torch.ones(1, device=target) + 1
+        if target == "cuda":
+            torch.cuda.synchronize()
+        if probe.item() != 2:
+            raise Failure("PyTorch device self-test failed.")
+    except RuntimeError:
+        raise Failure("PyTorch cannot execute on the requested device. Check the runtime.") from None
+    result = {
+        "torch_version": str(torch.__version__),
+        "torch_cuda_version": torch.version.cuda,
+        "tensor_device": str(probe.device),
+        "dtype": str(probe.dtype),
+    }
+    if target == "cuda":
+        props = torch.cuda.get_device_properties(probe.device)
+        result.update(gpu_name=props.name, gpu_memory_mib=props.total_memory // 1024**2)
+    return result
+
+
 class Encoder:
     """One model instance per process. CPU and CUDA produce the same index profile."""
 
@@ -112,6 +139,11 @@ class Encoder:
         self.model = None
 
     def _load(self):
+        # This pipeline uses PyTorch. Kaggle's optional TensorFlow installation
+        # can emit unrelated CUDA warnings while Transformers discovers backends.
+        os.environ["USE_TF"] = "0"
+        os.environ["USE_FLAX"] = "0"
+        os.environ["USE_TORCH"] = "1"
         import torch
         from transformers import AutoModel, AutoTokenizer
 
@@ -144,6 +176,12 @@ class Encoder:
             .to(self.device)
             .eval()
         )
+        parameter = next(self.model.parameters())
+        head = next(self.head.parameters())
+        if parameter.device.type != self.device or head.device.type != self.device:
+            raise Failure("Model device differs from the requested device.")
+        LOG.info("Model ready on %s in %s", parameter.device, parameter.dtype)
+        self._device_reported = False
 
     def encode(self, texts: list[str]) -> list[dict]:
         if not texts:
@@ -188,6 +226,11 @@ class Encoder:
                 self.device
             )
             hidden = self.model(**inputs).last_hidden_state
+            if hidden.device.type != self.device:
+                raise Failure("Model output device differs from the requested device.")
+            if not self._device_reported:
+                LOG.info("Encoding tensors on %s in %s", hidden.device, hidden.dtype)
+                self._device_reported = True
             dense = torch.nn.functional.normalize(hidden[:, 0], dim=-1).cpu().tolist()
             weights = self.head(hidden).squeeze(-1).relu().cpu().tolist()
         return [

@@ -38,9 +38,11 @@ def test_missing_secrets(notebook, capsys):
 
 
 @pytest.mark.parametrize("device,failed", [("cpu", False), ("gpu", False), ("gpu", True)])
-def test_notebook_preflight(notebook, device, failed, capsys):
+def test_notebook_preflight(notebook, device, failed, capsys, monkeypatch):
     ns, client = notebook
     ns.update(DEVICE=device, PRIVATE_SPACE=True)
+    monkeypatch.setenv("PYTHONPATH", "/unrelated/site-packages")
+    monkeypatch.setenv("PYTHONHOME", "/unrelated/python")
     start = ns["subprocess"].Popen
     job = start.return_value.__enter__.return_value
     job.stdout = io.StringIO("result")
@@ -56,4 +58,8 @@ def test_notebook_preflight(notebook, device, failed, capsys):
     for call in start.call_args_list:
         assert call.kwargs["env"]["EMBED_DEVICE"] == device
         assert call.kwargs["env"]["QUADRANT_HF_TOKEN"] == "dummy-value"
+        assert call.kwargs["env"]["USE_TF"] == "0"
+        assert call.kwargs["env"]["USE_FLAX"] == "0"
+        assert "PYTHONPATH" not in call.kwargs["env"]
+        assert "PYTHONHOME" not in call.kwargs["env"]
         assert "dummy-value" not in str(call.args)

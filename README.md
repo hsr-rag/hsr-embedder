@@ -20,7 +20,11 @@ Publish a complete HSR wiki release to the Quadrant gateway. Readers query the s
 4. Choose `ACTION = "plan"` for a read-only preview or keep `"sync"` to publish. Set `DEVICE = "cpu"` for CPU fallback. GPU mode checks CUDA explicitly. Run all cells.
 5. Check the final JSON. On `paused`, run again after the indicated delay. On `published`, use `status` to see the serving collection. Use `verify` for a full inventory audit.
 
-Each run fetches the pinned Git commit, reuses Kaggle's PyTorch in a temporary environment and checks connections before starting. The foreground process exits when finished. Kaggle controls the session lifetime. The default ten-hour budget is checked at safe boundaries, so leave time for downloads, retries and in-flight work. A first build can span sessions.
+Each run fetches the pinned Git commit and builds an isolated temporary environment. It reuses Kaggle's installed PyTorch and CUDA binary packages with exact version constraints, installs the remaining dependencies separately and runs `pip check`. Kaggle's unrelated Gradio, Diffusers, TensorFlow and Torchvision packages stay outside the job environment. The foreground process exits when finished. Kaggle controls the session lifetime. The default ten-hour budget is checked at safe boundaries, so leave time for downloads, retries and in-flight work. A first build can span sessions.
+
+The connection check reports the actual PyTorch tensor device, GPU name, GPU memory, PyTorch version and CUDA build version after executing a tensor operation. Model startup and the first batch also report their actual device and dtype. GPU mode fails if CUDA is unavailable. CPU fallback requires selecting `DEVICE = "cpu"` explicitly.
+
+To resume an interrupted notebook, import the updated notebook and keep `INDEX_ALIAS`, model settings and secrets the same. Keep `ACTION = "sync"`. Completed page groups are skipped and the interrupted group is reconciled with stored points. There is no need to clear collections or the embedding inventory for an environment fix. A hard stop can leave the writer lease occupied for up to three minutes.
 
 ## Local setup
 

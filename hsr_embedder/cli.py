@@ -13,7 +13,7 @@ import psycopg
 from .config import Config, Failure, Paused, database_url, environment
 from .corpus import Corpus
 from .database import VERSION, Database, migrate
-from .encoder import Encoder, check_device
+from .encoder import Encoder, runtime_info
 from .gateway import Gateway
 from .pipeline import Pipeline
 
@@ -31,8 +31,8 @@ def execute(args) -> dict:
     ):
         pipeline = Pipeline(cfg, db, api, source, Encoder(cfg))
         if args.command == "check":
-            check_device(cfg.device)
-            return pipeline.check()
+            runtime = runtime_info(cfg.device)
+            return {**pipeline.check(), "runtime": runtime}
         if args.command == "status":
             return pipeline.status()
         if args.command == "plan":

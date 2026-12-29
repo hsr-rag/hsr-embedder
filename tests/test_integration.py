@@ -190,6 +190,28 @@ def test_restart_after_partial_ack_and_promotion(job, monkeypatch):
     assert job.encoder.inputs == ["Three", "Four", "A", "B", "C", "D"]
 
 
+def test_resume_after_complete_group_before_checkpoint(job, monkeypatch):
+    publish(job, page(1, ["One", "Two", "Three"]))
+
+    def stop(*args, **kwargs):
+        raise Paused("Stopped after writing the complete group")
+
+    with monkeypatch.context() as scope:
+        scope.setattr(job.db, "save", stop)
+        with pytest.raises(Paused):
+            job.sync()
+    blue, _ = job.cfg.slots
+    assert job.api.count(blue) == 3
+    assert job.db.totals(blue)["points"] == 0
+    assert job.db.status()[1][blue].dirty_pages == [1]
+    job.encoder.inputs.clear()
+    result = job.sync()
+    assert result["outcome"] == "published"
+    assert result["progress"]["present"] == 3
+    assert not job.encoder.inputs
+    assert job.verify()["points"] == 3
+
+
 def test_concurrent_writer_and_fencing(job):
     with closing(Database(job.cfg.db_url, job.cfg.alias)) as other:
         with other.lease() as acquired:
