@@ -85,6 +85,7 @@ class Config:
     region: str = "us-east-1"
     alias: str = "hsr"
     device: str = "gpu"
+    gpu_count: int = 0
     batch_size: int = 32
     token_budget: int = 8192
     point_batch: int = 128
@@ -132,6 +133,7 @@ class Config:
             bucket=env.get("S3_BUCKET", "hsr-rag"),
             alias=alias,
             device=device,
+            gpu_count=number("EMBED_GPU_COUNT", 0, 0, 64),
             batch_size=number("EMBED_BATCH_SIZE", 32, 1, 512),
             token_budget=number("EMBED_TOKEN_BUDGET", 8192, 1, 131072),
             point_batch=number("POINT_BATCH_SIZE", 128, 1, 256),

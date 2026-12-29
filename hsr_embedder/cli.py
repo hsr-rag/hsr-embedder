@@ -13,8 +13,9 @@ import psycopg
 from .config import Config, Failure, Paused, database_url, environment
 from .corpus import Corpus
 from .database import VERSION, Database, migrate
-from .encoder import Encoder, runtime_info
+from .encoder import runtime_info
 from .gateway import Gateway
+from .parallel import EncoderPool
 from .pipeline import Pipeline
 
 
@@ -28,10 +29,11 @@ def execute(args) -> dict:
         closing(Database(cfg.db_url, cfg.alias, cfg.attempts)) as db,
         closing(Gateway(cfg)) as api,
         closing(Corpus(cfg)) as source,
+        closing(EncoderPool(cfg)) as encoder,
     ):
-        pipeline = Pipeline(cfg, db, api, source, Encoder(cfg))
+        pipeline = Pipeline(cfg, db, api, source, encoder)
         if args.command == "check":
-            runtime = runtime_info(cfg.device)
+            runtime = runtime_info(cfg.device, cfg.gpu_count)
             return {**pipeline.check(), "runtime": runtime}
         if args.command == "status":
             return pipeline.status()

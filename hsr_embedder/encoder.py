@@ -104,38 +104,57 @@ def check_device(device: str):
             raise Failure("GPU requested. Enable a Kaggle GPU or choose EMBED_DEVICE=cpu.")
 
 
-def runtime_info(device: str) -> dict:
-    """Report PyTorch's device after executing an operation on that device."""
+def execution_devices(device: str, gpu_count: int = 0) -> list[str]:
+    """Respect CUDA_VISIBLE_DEVICES and optionally limit the visible GPU count."""
+    if device == "cpu":
+        return ["cpu"]
     import torch
 
     check_device(device)
-    target = "cuda" if device == "gpu" else "cpu"
-    try:
-        probe = torch.ones(1, device=target) + 1
-        if target == "cuda":
-            torch.cuda.synchronize()
-        if probe.item() != 2:
-            raise Failure("PyTorch device self-test failed.")
-    except RuntimeError:
-        raise Failure("PyTorch cannot execute on the requested device. Check the runtime.") from None
+    available = torch.cuda.device_count()
+    if not available or gpu_count > available:
+        raise Failure("EMBED_GPU_COUNT exceeds the number of visible CUDA GPUs.")
+    return [f"cuda:{index}" for index in range(gpu_count or available)]
+
+
+def runtime_info(device: str, gpu_count: int = 0) -> dict:
+    """Report PyTorch's device after executing an operation on that device."""
+    import torch
+
+    devices = []
+    for target in execution_devices(device, gpu_count):
+        try:
+            probe = torch.ones(1, device=target) + 1
+            if target.startswith("cuda:"):
+                torch.cuda.synchronize(target)
+            if probe.item() != 2:
+                raise Failure("PyTorch device self-test failed.")
+        except RuntimeError:
+            raise Failure(
+                "PyTorch cannot execute on the requested device. Check the runtime."
+            ) from None
+        entry = {"tensor_device": str(probe.device), "dtype": str(probe.dtype)}
+        if target.startswith("cuda:"):
+            props = torch.cuda.get_device_properties(target)
+            entry.update(gpu_name=props.name, gpu_memory_mib=props.total_memory // 1024**2)
+        devices.append(entry)
     result = {
         "torch_version": str(torch.__version__),
         "torch_cuda_version": torch.version.cuda,
-        "tensor_device": str(probe.device),
-        "dtype": str(probe.dtype),
+        "gpu_count": len(devices) if device == "gpu" else 0,
+        "devices": devices,
+        **devices[0],
     }
-    if target == "cuda":
-        props = torch.cuda.get_device_properties(probe.device)
-        result.update(gpu_name=props.name, gpu_memory_mib=props.total_memory // 1024**2)
     return result
 
 
 class Encoder:
-    """One model instance per process. CPU and CUDA produce the same index profile."""
+    """One model instance on one device. Shared by the single and multi-GPU paths."""
 
-    def __init__(self, cfg: Config):
+    def __init__(self, cfg: Config, *, device: str | None = None, folder: Path | None = None):
         self.cfg = cfg
-        self.device = "cuda" if cfg.device == "gpu" else "cpu"
+        self.device = device or ("cuda:0" if cfg.device == "gpu" else "cpu")
+        self.folder = folder
         self.model = None
 
     def _load(self):
@@ -149,9 +168,12 @@ class Encoder:
 
         check_device(self.cfg.device)
         LOG.info("Loading %s %s on %s in FP32", MODEL, REVISION[:12], self.device)
-        folder = snapshot(self.cfg.attempts)
+        folder = self.folder or snapshot(self.cfg.attempts)
         torch.set_float32_matmul_precision("highest")
-        if self.device == "cuda":
+        if self.device.startswith("cuda:"):
+            # Each replica runs on a dedicated thread. Current-device state is
+            # thread-local and also directs empty_cache after an allocation error.
+            torch.cuda.set_device(self.device)
             torch.backends.cudnn.allow_tf32 = False
         self.tokenizer = AutoTokenizer.from_pretrained(folder, local_files_only=True)
         self.skip = {
@@ -178,7 +200,8 @@ class Encoder:
         )
         parameter = next(self.model.parameters())
         head = next(self.head.parameters())
-        if parameter.device.type != self.device or head.device.type != self.device:
+        expected = torch.device(self.device)
+        if parameter.device != expected or head.device != expected:
             raise Failure("Model device differs from the requested device.")
         LOG.info("Model ready on %s in %s", parameter.device, parameter.dtype)
         self._device_reported = False
@@ -202,7 +225,7 @@ class Encoder:
         try:
             vectors = self._forward([tokens[i] for i in batch])
         except torch.cuda.OutOfMemoryError:
-            if len(batch) == 1 or self.device != "cuda":
+            if len(batch) == 1 or not self.device.startswith("cuda:"):
                 raise Failure(
                     "Out of memory encoding a single batch. Reduce the budget or use CPU."
                 ) from None
@@ -226,7 +249,7 @@ class Encoder:
                 self.device
             )
             hidden = self.model(**inputs).last_hidden_state
-            if hidden.device.type != self.device:
+            if hidden.device != torch.device(self.device):
                 raise Failure("Model output device differs from the requested device.")
             if not self._device_reported:
                 LOG.info("Encoding tensors on %s in %s", hidden.device, hidden.dtype)

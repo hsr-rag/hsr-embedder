@@ -61,6 +61,7 @@ def test_notebook_preflight(notebook, device, failed, capsys, monkeypatch):
             "scripts\\python_runner.py"
         )
         assert call.kwargs["env"]["EMBED_DEVICE"] == device
+        assert call.kwargs["env"]["EMBED_GPU_COUNT"] == "0"
         assert call.kwargs["env"]["QUADRANT_HF_TOKEN"] == "dummy-value"
         assert call.kwargs["env"]["USE_TF"] == "0"
         assert call.kwargs["env"]["USE_FLAX"] == "0"
